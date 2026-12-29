@@ -24,6 +24,7 @@ import (
 	"flag"
 	"math/rand"
 	"net"
+	nettextproto "net/textproto"
 	"os"
 	"strconv"
 	"strings"
@@ -887,6 +888,89 @@ func TestSMTPDelivery_NullSender(t *testing.T) {
 			require.NoError(t, submitMsg(t, cl, "", []string{"rcpt@example.com"}, testMsg))
 			require.Len(t, tgt.Messages, 1)
 			assert.Empty(t, tgt.Messages[0].MailFrom)
+		})
+	}
+}
+
+// lmtpStatuses sends testMsg over LMTP and returns the reply code for each
+// recipient, in RCPT order.
+func lmtpStatuses(t *testing.T, rcpts ...string) []int {
+	t.Helper()
+
+	conn, err := net.Dial("tcp", "127.0.0.1:"+testPort)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, conn.Close()) }()
+	c := nettextproto.NewConn(conn)
+
+	cmd := func(expect int, line string) {
+		t.Helper()
+		if line != "" {
+			require.NoError(t, c.PrintfLine("%s", line))
+		}
+		_, _, err := c.ReadResponse(expect)
+		require.NoError(t, err)
+	}
+	cmd(220, "")
+	cmd(250, "LHLO mx.example.org")
+	cmd(250, "MAIL FROM:<sender@example.org>")
+	for _, rcpt := range rcpts {
+		cmd(250, "RCPT TO:<"+rcpt+">")
+	}
+	cmd(354, "DATA")
+	require.NoError(t, c.PrintfLine("%s.", testMsg))
+
+	codes := make([]int, 0, len(rcpts))
+	for range rcpts {
+		code, _, err := c.ReadResponse(0)
+		require.NoError(t, err)
+		codes = append(codes, code)
+	}
+	cmd(250, "NOOP")
+	return codes
+}
+
+func TestLMTPDelivery_PartialFailure(t *testing.T) {
+	bodyErr := errors.New("body failed")
+
+	for _, tc := range []struct {
+		name      string
+		rcpts     []string
+		statuses  map[string]error
+		commitErr error
+		codes     []int
+	}{
+		{
+			name:     "one fails",
+			rcpts:    []string{"a@example.com", "b@example.com"},
+			statuses: map[string]error{"a@example.com": nil, "b@example.com": bodyErr},
+			codes:    []int{250, 554},
+		},
+		{
+			name:     "all fail",
+			rcpts:    []string{"a@example.com", "b@example.com"},
+			statuses: map[string]error{"a@example.com": bodyErr, "b@example.com": bodyErr},
+			codes:    []int{554, 554},
+		},
+		{
+			name:     "address is normalized",
+			rcpts:    []string{"a@example.com", "b@EXAMPLE.com", "b@example.com"},
+			statuses: map[string]error{"a@example.com": nil, "b@example.com": bodyErr},
+			codes:    []int{250, 554, 554},
+		},
+		{
+			name:      "commit fails",
+			rcpts:     []string{"a@example.com", "b@example.com"},
+			statuses:  map[string]error{"a@example.com": nil, "b@example.com": bodyErr},
+			commitErr: errors.New("commit failed"),
+			codes:     []int{554, 554},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tgt := testutils.Target{PartialBodyErr: tc.statuses, CommitErr: tc.commitErr}
+			endp := testEndpoint(t, "lmtp", nil, &tgt, nil, nil)
+			defer func() { assert.NoError(t, endp.Stop()) }()
+
+			assert.Equal(t, tc.codes, lmtpStatuses(t, tc.rcpts...))
 		})
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"sync"
 
 	"github.com/emersion/go-message/textproto"
 	"github.com/emersion/go-smtp"
@@ -102,12 +103,20 @@ func (tx *deliveryTx) Data(ctx context.Context, r io.Reader) error {
 	return nil
 }
 
+// statusBuffer holds per-recipient statuses until Commit returns. If a
+// recipient gets several statuses, the first error wins.
 type statusBuffer struct {
-	m map[string]error
+	mu sync.Mutex
+	m  map[string]error
 }
 
-func (s statusBuffer) SetStatus(rcptTo string, err error) {
-	s.m[rcptTo] = err
+func (s *statusBuffer) SetStatus(rcptTo string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.m[rcptTo] == nil {
+		s.m[rcptTo] = err
+	}
 }
 
 func (tx *deliveryTx) LMTPData(ctx context.Context, r io.Reader, sc smtp.StatusCollector) error {
@@ -122,13 +131,17 @@ func (tx *deliveryTx) LMTPData(ctx context.Context, r io.Reader, sc smtp.StatusC
 		return tx.commitBody(ctx, header, bodyBuffer)
 	}
 
-	status := statusBuffer{m: make(map[string]error)}
+	status := &statusBuffer{m: make(map[string]error)}
 	pd.BodyNonAtomic(ctx, status, header, bodyBuffer)
 
 	if err := tx.d.Commit(ctx); err != nil {
 		return err
 	}
 	tx.committed = true
+
+	for rcpt, err := range status.m {
+		sc.SetStatus(rcpt, err)
+	}
 
 	return nil
 }

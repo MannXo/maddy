@@ -12,10 +12,13 @@ import (
 type smtputf8Tx struct {
 	tx   Tx
 	opts *smtp.MailOptions
+
+	// Normalized recipient => addresses as sent by the client.
+	rcpts map[string][]string
 }
 
 func NewSMTPUTF8(tx Tx) Tx {
-	return &smtputf8Tx{tx: tx}
+	return &smtputf8Tx{tx: tx, rcpts: make(map[string][]string)}
 }
 
 func (tx *smtputf8Tx) ID() string {
@@ -37,12 +40,16 @@ func (tx *smtputf8Tx) Mail(ctx context.Context, from string, opts *smtp.MailOpti
 }
 
 func (tx *smtputf8Tx) Rcpt(ctx context.Context, to string, opts *smtp.RcptOptions) error {
-	to, err := cleanTo(to, tx.opts)
+	cleanRcpt, err := cleanTo(to, tx.opts)
 	if err != nil {
 		return err
 	}
 
-	return tx.tx.Rcpt(ctx, to, opts)
+	if err := tx.tx.Rcpt(ctx, cleanRcpt, opts); err != nil {
+		return err
+	}
+	tx.rcpts[cleanRcpt] = append(tx.rcpts[cleanRcpt], to)
+	return nil
 }
 
 func (tx *smtputf8Tx) Data(ctx context.Context, r io.Reader) error {
@@ -50,7 +57,20 @@ func (tx *smtputf8Tx) Data(ctx context.Context, r io.Reader) error {
 }
 
 func (tx *smtputf8Tx) LMTPData(ctx context.Context, r io.Reader, sc smtp.StatusCollector) error {
-	return tx.tx.LMTPData(ctx, r, sc)
+	return tx.tx.LMTPData(ctx, r, originalRcptStatus{rcpts: tx.rcpts, sc: sc})
+}
+
+// originalRcptStatus reports statuses using addresses sent by the client,
+// go-smtp panics on any other.
+type originalRcptStatus struct {
+	rcpts map[string][]string
+	sc    smtp.StatusCollector
+}
+
+func (s originalRcptStatus) SetStatus(rcptTo string, err error) {
+	for _, original := range s.rcpts[rcptTo] {
+		s.sc.SetStatus(original, err)
+	}
 }
 
 func (tx *smtputf8Tx) Close() error {
