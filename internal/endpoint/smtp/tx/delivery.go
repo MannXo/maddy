@@ -92,15 +92,15 @@ func (tx *deliveryTx) Data(ctx context.Context, r io.Reader) error {
 		return err
 	}
 
-	if err := tx.commitBody(ctx, header, bodyBuffer); err != nil {
-		if err := bodyBuffer.Remove(); err != nil {
-			tx.log.Error("body buffer remove failed", err)
-		}
+	defer tx.removeBuffer(bodyBuffer)
 
-		return err
+	return tx.commitBody(ctx, header, bodyBuffer)
+}
+
+func (tx *deliveryTx) removeBuffer(b buffer.Buffer) {
+	if err := b.Remove(); err != nil {
+		tx.log.Error("body buffer remove failed", err)
 	}
-
-	return nil
 }
 
 // statusBuffer holds per-recipient statuses until Commit returns. If a
@@ -124,6 +124,7 @@ func (tx *deliveryTx) LMTPData(ctx context.Context, r io.Reader, sc smtp.StatusC
 	if err != nil {
 		return err
 	}
+	defer tx.removeBuffer(bodyBuffer)
 
 	pd, ok := tx.d.(module.PartialDelivery)
 	if !ok {

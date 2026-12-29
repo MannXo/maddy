@@ -22,6 +22,8 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
+	"io"
 	"math/rand"
 	"net"
 	nettextproto "net/textproto"
@@ -972,5 +974,39 @@ func TestLMTPDelivery_PartialFailure(t *testing.T) {
 
 			assert.Equal(t, tc.codes, lmtpStatuses(t, tc.rcpts...))
 		})
+	}
+}
+
+func TestDelivery_RemovesBodyBuffer(t *testing.T) {
+	for _, proto := range []string{"smtp", "lmtp"} {
+		for _, bodyErr := range []error{nil, errors.New("body failed")} {
+			t.Run(fmt.Sprintf("%s, body error: %v", proto, bodyErr), func(t *testing.T) {
+				tgt := testutils.Target{BodyErr: bodyErr}
+				endp := testEndpoint(t, proto, nil, &tgt, nil, nil)
+				defer func() { assert.NoError(t, endp.Stop()) }()
+
+				dir := t.TempDir()
+				var buffered atomic.Int32
+				endp.buffer = func(r io.Reader) (buffer.Buffer, error) {
+					buffered.Add(1)
+					return buffer.BufferInFile(r, dir)
+				}
+
+				if proto == "lmtp" {
+					lmtpStatuses(t, "rcpt@example.com")
+				} else {
+					cl, err := smtp.Dial("127.0.0.1:" + testPort)
+					require.NoError(t, err)
+					defer func() { assert.NoError(t, cl.Close()) }()
+					err = submitMsg(t, cl, "sender@example.org", []string{"rcpt@example.com"}, testMsg)
+					assert.Equal(t, bodyErr != nil, err != nil)
+				}
+
+				require.EqualValues(t, 1, buffered.Load())
+				files, err := os.ReadDir(dir)
+				require.NoError(t, err)
+				assert.Empty(t, files)
+			})
+		}
 	}
 }
