@@ -871,3 +871,22 @@ func TestSMTPResetDoesNotAbortCommittedDelivery(t *testing.T) {
 		t.Fatal("Reset aborted the committed delivery")
 	}
 }
+
+func TestSMTPDelivery_NullSender(t *testing.T) {
+	for _, deferReject := range []string{"yes", "no"} {
+		t.Run("defer_sender_reject "+deferReject, func(t *testing.T) {
+			tgt := testutils.Target{}
+			endp := testEndpoint(t, "smtp", nil, &tgt, nil, []config.Node{
+				{Name: "defer_sender_reject", Args: []string{deferReject}},
+			})
+			defer func() { assert.NoError(t, endp.Stop()) }()
+			cl, err := smtp.Dial("127.0.0.1:" + testPort)
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, cl.Close()) }()
+
+			require.NoError(t, submitMsg(t, cl, "", []string{"rcpt@example.com"}, testMsg))
+			require.Len(t, tgt.Messages, 1)
+			assert.Empty(t, tgt.Messages[0].MailFrom)
+		})
+	}
+}

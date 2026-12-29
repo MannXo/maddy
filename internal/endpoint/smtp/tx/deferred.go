@@ -11,7 +11,8 @@ import (
 type deferredTx struct {
 	tx Tx
 
-	mailOk bool
+	mailCalled bool
+	mailOk     bool
 
 	mailFrom string
 	opts     *smtp.MailOptions
@@ -27,6 +28,7 @@ func (tx *deferredTx) ID() string {
 }
 
 func (tx *deferredTx) Mail(ctx context.Context, from string, opts *smtp.MailOptions) error {
+	tx.mailCalled = true
 	tx.mailFrom = from
 	tx.opts = opts
 
@@ -34,7 +36,7 @@ func (tx *deferredTx) Mail(ctx context.Context, from string, opts *smtp.MailOpti
 }
 
 func (tx *deferredTx) Rcpt(ctx context.Context, to string, opts *smtp.RcptOptions) error {
-	if tx.mailFrom == "" {
+	if !tx.mailCalled {
 		panic("Rcpt called before successful Mail")
 	}
 
